@@ -25,8 +25,8 @@ Robotic Process Automation · n8n · Automated Workflow · AI Automation · Soft
 | 5 | `screenshots/6-real-page-check.png` | A real web page checked from the app |
 
 **Links**
-- Code: https://github.com/savonlynna/svlynna_web-monitor-rpa
-- Windows demo: https://github.com/savonlynna/svlynna_web-monitor-rpa/releases/latest
+- Code: https://github.com/savonlynna/web-monitor-rpa
+- Windows demo: https://github.com/savonlynna/web-monitor-rpa/releases/latest
 
 ## Case study
 
@@ -134,6 +134,6 @@ are my additions, also under Apache-2.0.
 > pages, plus marketplace listings through browser automation. Claude ranks
 > each change, so only the ones that matter reach Slack or email, and
 > everything is logged to a Google Sheet through n8n. Try the offline Windows demo, with no account or key needed:
-> https://github.com/savonlynna/svlynna_web-monitor-rpa/releases/latest (code:
-> https://github.com/savonlynna/svlynna_web-monitor-rpa). I'd set it up for
+> https://github.com/savonlynna/web-monitor-rpa/releases/latest (code:
+> https://github.com/savonlynna/web-monitor-rpa). I'd set it up for
 > your competitors and your team's tools.
