@@ -3,13 +3,10 @@
 A portfolio build by svlynna. It is a working demo, not client work: the brand
 and the three competitors in the demo are made up.
 
-## Upwork portfolio entry (ready to paste)
+## Portfolio entry (ready to paste)
 
 **Project title**
 Competitor price monitoring with AI alerts: n8n, RPA and Google Sheets
-
-**Your role**
-Solo developer: workflow design, RPA collector, AI triage, deployment, desktop demo
 
 **Project description**
 I built a competitor-monitoring system for e-commerce teams. It watches competitor product, policy and deals pages, and marketplace listings through browser automation (RPA). Claude sorts each change into nine types, such as price cut, out of stock or noise, extracts the prices and rates the change 1 to 5. Every change goes to a Google Sheet, important ones to Slack and email, and a Monday digest sums up the week. It runs on three n8n workflows, self-hosted with Docker. Portfolio demo with made-up competitors.
