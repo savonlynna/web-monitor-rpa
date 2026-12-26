@@ -1,0 +1,45 @@
+name: Competitor Watch tests
+
+on:
+  push:
+    paths: ["n8n-workflows/**", "rpa-collector/**", "desktop-demo/**", "tests_svlynna/**", "changedetectionio/jinja2_custom/**", ".github/workflows/competitor-watch.yml"]
+  pull_request:
+    paths: ["n8n-workflows/**", "rpa-collector/**", "desktop-demo/**", "tests_svlynna/**", "changedetectionio/jinja2_custom/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: n8n workflows (rebuild must match the committed JSON, Code nodes tested)
+        working-directory: n8n-workflows
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code -- '*.json' '*.jinja'
+          npm test
+      - name: OpenCLI RPA collector
+        working-directory: rpa-collector
+        run: npm test
+      - name: Desktop demo libraries
+        working-directory: desktop-demo
+        run: |
+          node scripts/sync.mjs
+          node --test "test/*.test.mjs"
+
+  notification-template:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install jinja2 arrow loguru pytest
+      - name: changedetection notification body renders valid JSON in its sandbox
+        run: python -m pytest tests_svlynna -q

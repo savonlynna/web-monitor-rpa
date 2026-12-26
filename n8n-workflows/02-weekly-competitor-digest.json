@@ -1,0 +1,339 @@
+{
+  "name": "svlynna · 02 Weekly competitor digest (AI)",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000202",
+      "name": "Note 0201",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -320
+      ],
+      "parameters": {
+        "content": "## 02 · Weekly competitor digest\n\nEvery Monday 08:00 → changedetection.io `/api/v1/changes` (last 7 days, one tag) → Claude writes a briefing: price moves, stock, messaging, threats, opportunities, actions → HTML email.\n\n**Env:** `CHANGEDETECTION_URL`, `WATCH_TAG` (default `competitors`), `DIGEST_EMAIL_TO`.",
+        "width": 520,
+        "height": 220
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000203",
+      "name": "Every Monday 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000204",
+      "name": "Changes in the last 7 days",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CHANGEDETECTION_URL }}/api/v1/changes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "from",
+              "value": "={{ $now.minus({ days: 7 }).toUTC().toISO() }}"
+            },
+            {
+              "name": "tag",
+              "value": "={{ $env.WATCH_TAG || 'competitors' }}"
+            },
+            {
+              "name": "format",
+              "value": "unified"
+            },
+            {
+              "name": "context",
+              "value": "1"
+            },
+            {
+              "name": "max_lines_per_watch",
+              "value": "80"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "changedetection.io API key (x-api-key)"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000205",
+      "name": "Trim report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// The /changes report is a set of unified diffs, one block per watch. Keep the prompt\n// bounded: cut at REPORT_MAX_CHARS and say so, so the digest can mention it.\nconst max = Number($env.REPORT_MAX_CHARS || 60000);\nconst report = String($json.data ?? $json.body ?? '').trim();\nconst watches = (report.match(/^=== /gm) || []).length || (report ? report.split(/\\n{2,}(?=\\S)/).length : 0);\nreturn { json: {\n  has_changes: report.length > 0,\n  watches_changed: watches,\n  truncated: report.length > max,\n  report: report.length > max ? report.slice(0, max) + '\\n[... report cut at ' + max + ' characters]' : report,\n  period: $now.minus({ days: 7 }).toFormat('d LLL') + ' – ' + $now.toFormat('d LLL yyyy'),\n} };"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000207",
+      "name": "Anything changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000206",
+              "leftValue": "={{ $json.has_changes }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000208",
+      "name": "Claude · write digest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'claude-haiku-5-5',\n  max_tokens: 2048,\n  output_config: { effort: 'low', format: { type: 'json_schema', schema: {\"type\":\"object\",\"properties\":{\"headline\":{\"type\":\"string\"},\"price_moves\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"product_and_stock\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"messaging_and_policy\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"threats\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"opportunities\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"actions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"headline\",\"price_moves\",\"product_and_stock\",\"messaging_and_policy\",\"threats\",\"opportunities\",\"actions\"],\"additionalProperties\":false} } },\n  system: \"You write a weekly competitor briefing for a small e-commerce team from a report of web page diffs (lines starting with - were removed, + were added). Use only what the report shows; name the competitor or product in every item; give prices exactly as shown. Max 5 items per list, each under 25 words. Empty lists are fine.\",\n  messages: [{ role: 'user', content: 'Period: ' + $json.period + '\\n\\n' + $json.report }]\n}) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API key (x-api-key)"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000209",
+      "name": "Parse digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -80
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Claude returns structured output as the text of the first text block.\nconst res = $json;\nif (res.stop_reason === 'refusal') throw new Error('Claude declined this request.');\nif (res.stop_reason === 'max_tokens') throw new Error('Claude ran out of tokens; raise max_tokens.');\nconst text = (res.content || []).find(b => b.type === 'text')?.text;\nif (!text) throw new Error('No text block in Claude response');\nreturn { json: { ...$('Trim report').item.json, ai: JSON.parse(text) } };"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000210",
+      "name": "Build email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -80
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// HTML email. Model text is escaped: a competitor page could contain markup.\nconst esc = s => String(s ?? '').replace(/[&<>\"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst { ai, period, watches_changed, truncated } = $json;\nconst section = (title, list) => list && list.length\n  ? `<h3 style=\"margin:18px 0 6px\">${esc(title)}</h3><ul>${list.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';\nconst html = `<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:640px\">\n<p style=\"color:#555\">Competitor watch, ${esc(period)}. ${watches_changed} pages changed.${truncated ? ' (Long report: summary covers the first part.)' : ''}</p>\n<h2 style=\"margin:0\">${esc(ai.headline)}</h2>\n${section('Price moves', ai.price_moves)}${section('Products and stock', ai.product_and_stock)}${section('Messaging and policy', ai.messaging_and_policy)}\n${section('Threats', ai.threats)}${section('Opportunities', ai.opportunities)}${section('What to do this week', ai.actions)}\n</div>`;\nreturn { json: { subject: 'Weekly competitor digest: ' + ai.headline, html } };"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000211",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1540,
+        -80
+      ],
+      "parameters": {
+        "fromEmail": "competitor-watch@example.com",
+        "toEmail": "={{ $env.DIGEST_EMAIL_TO || 'team@example.com' }}",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "html",
+        "html": "={{ $json.html }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": "SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday 08:00": {
+      "main": [
+        [
+          {
+            "node": "Changes in the last 7 days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Changes in the last 7 days": {
+      "main": [
+        [
+          {
+            "node": "Trim report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trim report": {
+      "main": [
+        [
+          {
+            "node": "Anything changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything changed?": {
+      "main": [
+        [
+          {
+            "node": "Claude · write digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude · write digest": {
+      "main": [
+        [
+          {
+            "node": "Parse digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse digest": {
+      "main": [
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "svlynna"
+    },
+    {
+      "name": "changedetection"
+    },
+    {
+      "name": "AI"
+    },
+    {
+      "name": "reporting"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "author": "svlynna"
+  }
+}

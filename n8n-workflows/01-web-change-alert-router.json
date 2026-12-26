@@ -1,0 +1,435 @@
+{
+  "name": "svlynna · 01 Web change alert router (AI)",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000102",
+      "name": "Note 0101",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -340
+      ],
+      "parameters": {
+        "content": "## 01 · Web change alert router\n\nchangedetection.io (token) and the OpenCLI RPA collector (HMAC) post changes here → drop duplicates → Claude classifies the change and pulls out prices → every change is logged to Google Sheets → importance ≥ 3 goes to Slack, ≥ 4 also emails the manager.\n\n**Env:** `CHANGEDETECTION_WEBHOOK_TOKEN`, `RPA_WEBHOOK_SECRET`, optional `SLACK_MIN_IMPORTANCE`, `EMAIL_MIN_IMPORTANCE`, `ALERT_EMAIL_TO`. Needs `NODE_FUNCTION_ALLOW_BUILTIN=crypto` and `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`.",
+        "width": 560,
+        "height": 260
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000103",
+      "name": "Web change webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "web-change",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "b4c5d6e7-0001-4000-8000-000000000001"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000104",
+      "name": "Authenticate & normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Two senders post here:\n//  - changedetection.io, via its Apprise json:// notification, with a shared token header\n//    (X-Svlynna-Token). The JSON body template is in the Apprise \"message\" field.\n//  - the OpenCLI RPA collector, which signs the raw body:\n//    X-Svlynna-Signature: t=<unix>,v1=HMAC-SHA256(RPA_WEBHOOK_SECRET, \"<t>.<raw body>\")\n// Both become the same \"change\" items. Anything else is rejected.\nconst crypto = require('crypto');\nconst safeEqual = (a, b) => {\n  const x = Buffer.from(String(a)), y = Buffer.from(String(b));\n  return x.length === y.length && crypto.timingSafeEqual(x, y);\n};\nconst clip = (s, n) => String(s ?? '').slice(0, n);\nconst out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const headers = items[i].json.headers || {};\n  const raw = (await this.helpers.getBinaryDataBuffer(i, 'data')).toString('utf8');\n  const signature = headers['x-svlynna-signature'];\n  if (signature) {\n    const m = String(signature).match(/^t=(\\d+),v1=([0-9a-f]{64})$/);\n    if (!m) throw new Error('Malformed X-Svlynna-Signature');\n    const [, t, v1] = m;\n    if (Math.abs(Date.now() / 1000 - Number(t)) > 300) throw new Error('Stale RPA webhook');\n    const expected = crypto.createHmac('sha256', $env.RPA_WEBHOOK_SECRET).update(t + '.' + raw).digest('hex');\n    if (!safeEqual(expected, v1)) throw new Error('Bad RPA webhook signature');\n    const payload = JSON.parse(raw);\n    for (const e of payload.events || []) {\n      out.push({ json: {\n        source: 'opencli:' + clip(e.job, 60),\n        watch_uuid: '',\n        title: clip(e.title, 300),\n        url: clip(e.url, 1000),\n        tag: clip(e.label || e.job, 100),\n        removed: clip(e.field + ': ' + (e.old ?? 'none'), 4000),\n        added: clip(e.field + ': ' + (e.new ?? 'none'), 4000),\n        llm_summary: '',\n        diff_url: '',\n        key: [e.job, e.item_id, e.field, e.old, e.new].join('|'),\n      } });\n    }\n    continue;\n  }\n  const token = headers['x-svlynna-token'];\n  if (!token || !$env.CHANGEDETECTION_WEBHOOK_TOKEN || !safeEqual(token, $env.CHANGEDETECTION_WEBHOOK_TOKEN)) {\n    throw new Error('Unauthenticated web-change call');\n  }\n  const body = JSON.parse(raw);\n  let c;\n  try {\n    c = JSON.parse(body.message);\n  } catch {\n    // A watch still on the default text template: keep the text, use the title as the page name.\n    c = { source: 'changedetection', title: body.title || '', added: body.message || '', removed: '' };\n  }\n  out.push({ json: {\n    source: 'changedetection',\n    watch_uuid: clip(c.watch_uuid, 64),\n    title: clip(c.title, 300),\n    url: clip(c.url, 1000),\n    tag: clip(c.tag, 100),\n    removed: clip(c.removed, 4000),\n    added: clip(c.added, 4000),\n    llm_summary: clip(c.llm_summary, 1000),\n    diff_url: clip(c.diff_url, 1000),\n    key: [c.watch_uuid || c.url, c.removed, c.added].join('|'),\n  } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000105",
+      "name": "Skip duplicates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// changedetection retries failed notifications and the collector can re-send after a\n// crash, so drop a change already seen in the last 24 hours (kept in workflow static data).\nconst store = $getWorkflowStaticData('global');\nconst seen = store.seen || {};\nconst now = Date.now();\nfor (const [k, at] of Object.entries(seen)) if (now - at > 86400000) delete seen[k];\nconst crypto = require('crypto');\nconst fresh = [];\nfor (const item of $input.all()) {\n  const h = crypto.createHash('sha256').update(item.json.key).digest('hex').slice(0, 32);\n  if (seen[h]) continue;\n  seen[h] = now;\n  const { key, ...change } = item.json;\n  fresh.push({ json: { ...change, change_id: h, received_at: new Date(now).toISOString() } });\n}\nstore.seen = seen;\nreturn fresh;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000106",
+      "name": "Claude · classify change",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'claude-haiku-5-5',\n  max_tokens: 1024,\n  output_config: { effort: 'low', format: { type: 'json_schema', schema: {\"type\":\"object\",\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"price_drop\",\"price_increase\",\"back_in_stock\",\"out_of_stock\",\"new_product\",\"promotion\",\"content_update\",\"policy_change\",\"noise\"]},\"old_price\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"new_price\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"currency\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]},\"importance\":{\"type\":\"integer\",\"description\":\"1 = ignore, 3 = worth knowing today, 5 = act now\"},\"headline\":{\"type\":\"string\",\"description\":\"Max 12 words, starts with the competitor or product\"},\"summary\":{\"type\":\"string\",\"description\":\"One or two sentences, facts only\"},\"recommended_action\":{\"type\":\"string\",\"description\":\"One concrete next step for our team, or 'None'\"}},\"required\":[\"category\",\"old_price\",\"new_price\",\"currency\",\"importance\",\"headline\",\"summary\",\"recommended_action\"],\"additionalProperties\":false} } },\n  system: \"You are a competitive-intelligence analyst. You get one detected change on a competitor's web page: the lines removed and the lines added, and sometimes a summary from the monitoring tool.\\nClassify the change and extract prices when the change is about price (numbers only, no currency symbols; currency as a 3-letter code).\\nImportance: 5 = a price cut or stock change on a key product that needs a response today; 4 = a notable price move (5% or more), new product or promotion; 3 = worth knowing; 2 = minor wording or layout; 1 = noise (dates, counters, cookie banners, rotating ads).\\nUse only what the change shows. Do not guess prices that are not in the text.\",\n  messages: [{ role: 'user', content: 'Page: ' + $json.title + ' (' + $json.url + ')\\nGroup: ' + ($json.tag || 'none') + '\\nSource: ' + $json.source + '\\n\\nRemoved:\\n' + ($json.removed || '(nothing)') + '\\n\\nAdded:\\n' + ($json.added || '(nothing)') + ($json.llm_summary ? '\\n\\nMonitor summary: ' + $json.llm_summary : '') }]\n}) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "Anthropic API key (x-api-key)"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000107",
+      "name": "Parse classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Claude returns structured output as the text of the first text block.\nconst res = $json;\nif (res.stop_reason === 'refusal') throw new Error('Claude declined this request.');\nif (res.stop_reason === 'max_tokens') throw new Error('Claude ran out of tokens; raise max_tokens.');\nconst text = (res.content || []).find(b => b.type === 'text')?.text;\nif (!text) throw new Error('No text block in Claude response');\nreturn { json: { ...$('Skip duplicates').item.json, ai: JSON.parse(text) } };"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000108",
+      "name": "Decide routing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Recompute the % change from the extracted prices (never trust model arithmetic)\n// and decide where the alert goes.\nconst { ai } = $json;\nconst pct = (ai.old_price && ai.new_price) ? Math.round(((ai.new_price - ai.old_price) / ai.old_price) * 1000) / 10 : null;\nconst importance = Math.min(5, Math.max(1, Math.round(Number(ai.importance) || 1)));\nconst icon = { price_drop: ':small_red_triangle_down:', price_increase: ':small_red_triangle:', back_in_stock: ':white_check_mark:',\n  out_of_stock: ':no_entry:', new_product: ':new:', promotion: ':label:', policy_change: ':scroll:' }[ai.category] || ':mag:';\nconst priceLine = (ai.old_price != null && ai.new_price != null)\n  ? `${ai.old_price} → ${ai.new_price} ${ai.currency || ''}${pct != null ? ` (${pct > 0 ? '+' : ''}${pct}%)` : ''}`.trim()\n  : '';\nreturn { json: { ...$json, pct_change: pct, importance, icon, price_line: priceLine,\n  notify_slack: importance >= Number($env.SLACK_MIN_IMPORTANCE || 3),\n  notify_email: importance >= Number($env.EMAIL_MIN_IMPORTANCE || 4) } };"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000109",
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Change log"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "received_at": "={{ $('Decide routing').item.json.received_at }}",
+            "competitor": "={{ $('Decide routing').item.json.tag }}",
+            "page": "={{ $('Decide routing').item.json.title }}",
+            "url": "={{ $('Decide routing').item.json.url }}",
+            "category": "={{ $('Decide routing').item.json.ai.category }}",
+            "old_price": "={{ $('Decide routing').item.json.ai.old_price }}",
+            "new_price": "={{ $('Decide routing').item.json.ai.new_price }}",
+            "pct_change": "={{ $('Decide routing').item.json.pct_change }}",
+            "importance": "={{ $('Decide routing').item.json.importance }}",
+            "headline": "={{ $('Decide routing').item.json.ai.headline }}",
+            "action": "={{ $('Decide routing').item.json.ai.recommended_action }}",
+            "source": "={{ $('Decide routing').item.json.source }}",
+            "change_id": "={{ $('Decide routing').item.json.change_id }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000111",
+      "name": "Importance ≥ Slack level?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000110",
+              "leftValue": "={{ $('Decide routing').item.json.notify_slack }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000112",
+      "name": "Alert #competitor-watch",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1760,
+        -100
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#competitor-watch"
+        },
+        "text": "={{ $('Decide routing').item.json.icon }} *{{ $('Decide routing').item.json.ai.headline }}*  (importance {{ $('Decide routing').item.json.importance }}/5)\n{{ $('Decide routing').item.json.price_line ? '*Price:* ' + $('Decide routing').item.json.price_line + '\\n' : '' }}{{ $('Decide routing').item.json.ai.summary }}\n*Suggested:* {{ $('Decide routing').item.json.ai.recommended_action }}\n<{{ $('Decide routing').item.json.url }}|Open page>{{ $('Decide routing').item.json.diff_url ? '  ·  <' + $('Decide routing').item.json.diff_url + '|See the diff>' : '' }}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "",
+          "name": "Slack"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000114",
+      "name": "Importance ≥ email level?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        -100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000113",
+              "leftValue": "={{ $('Decide routing').item.json.notify_email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000115",
+      "name": "Email the manager",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        -180
+      ],
+      "parameters": {
+        "fromEmail": "competitor-watch@example.com",
+        "toEmail": "={{ $env.ALERT_EMAIL_TO || 'manager@example.com' }}",
+        "subject": "=Competitor alert: {{ $('Decide routing').item.json.ai.headline }}",
+        "emailFormat": "text",
+        "text": "={{ $('Decide routing').item.json.ai.headline }}\n\n{{ $('Decide routing').item.json.price_line ? 'Price: ' + $('Decide routing').item.json.price_line + '\\n' : '' }}{{ $('Decide routing').item.json.ai.summary }}\n\nSuggested action: {{ $('Decide routing').item.json.ai.recommended_action }}\n\nPage: {{ $('Decide routing').item.json.url }}\n{{ $('Decide routing').item.json.diff_url ? 'Diff: ' + $('Decide routing').item.json.diff_url : '' }}",
+        "options": {}
+      },
+      "credentials": {
+        "smtp": {
+          "id": "",
+          "name": "SMTP"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Web change webhook": {
+      "main": [
+        [
+          {
+            "node": "Authenticate & normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authenticate & normalize": {
+      "main": [
+        [
+          {
+            "node": "Skip duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip duplicates": {
+      "main": [
+        [
+          {
+            "node": "Claude · classify change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude · classify change": {
+      "main": [
+        [
+          {
+            "node": "Parse classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse classification": {
+      "main": [
+        [
+          {
+            "node": "Decide routing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide routing": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Google Sheet": {
+      "main": [
+        [
+          {
+            "node": "Importance ≥ Slack level?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Importance ≥ Slack level?": {
+      "main": [
+        [
+          {
+            "node": "Alert #competitor-watch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert #competitor-watch": {
+      "main": [
+        [
+          {
+            "node": "Importance ≥ email level?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Importance ≥ email level?": {
+      "main": [
+        [
+          {
+            "node": "Email the manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "svlynna"
+    },
+    {
+      "name": "changedetection"
+    },
+    {
+      "name": "RPA"
+    },
+    {
+      "name": "AI"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "author": "svlynna"
+  }
+}

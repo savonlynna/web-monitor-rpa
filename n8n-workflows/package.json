@@ -1,0 +1,13 @@
+{
+  "name": "svlynna-web-monitor-n8n-workflows",
+  "private": true,
+  "type": "module",
+  "description": "Generator and tests for the n8n workflows. The JSON files are what you import into n8n.",
+  "scripts": {
+    "build": "node _src/build-workflows.mjs",
+    "test": "node --test \"_src/*.test.mjs\""
+  },
+  "devDependencies": {
+    "luxon": "^3.5.0"
+  }
+}

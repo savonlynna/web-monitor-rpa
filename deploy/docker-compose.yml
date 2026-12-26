@@ -1,0 +1,75 @@
+# Competitor Watch stack: changedetection.io (watches pages) + Chrome (renders JS pages) + n8n (routes alerts).
+#   cp .env.example .env   # fill in the secrets
+#   docker compose up -d
+# changedetection: http://localhost:5000   n8n: http://localhost:5678
+name: competitor-watch
+
+services:
+  changedetection:
+    image: ghcr.io/dgtlmoon/changedetection.io:latest
+    container_name: changedetection
+    restart: unless-stopped
+    environment:
+      - PLAYWRIGHT_DRIVER_URL=ws://browser:3000
+      - BASE_URL=${CHANGEDETECTION_PUBLIC_URL:-http://localhost:5000}
+      # Notifications go to n8n on this private Docker network. Allow that one host only;
+      # every other private address stays refused (SSRF protection).
+      - ALLOW_IANA_PRIVATE_HOSTS=n8n
+      # Optional: changedetection's own AI change summaries ({{ llm_summary }}) via LiteLLM.
+      - LLM_MODEL=${LLM_MODEL:-}
+      - LLM_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LLM_TOKEN_BUDGET_MONTH=${LLM_TOKEN_BUDGET_MONTH:-2000000}
+      - DISABLE_VERSION_CHECK=true
+      - TZ=${TZ:-UTC}
+    volumes:
+      - changedetection-data:/datastore
+    ports:
+      - 127.0.0.1:5000:5000
+    depends_on:
+      browser:
+        condition: service_started
+
+  browser:
+    image: dgtlmoon/sockpuppetbrowser:latest
+    container_name: browser
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      - SCREEN_WIDTH=1920
+      - SCREEN_HEIGHT=1024
+      - SCREEN_DEPTH=16
+      - MAX_CONCURRENT_CHROME_PROCESSES=6
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-UTC}
+      - GENERIC_TIMEZONE=${TZ:-UTC}
+      - WEBHOOK_URL=${N8N_PUBLIC_URL:-http://localhost:5678/}
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in .env}
+      # The workflows read their settings from env and verify webhooks with node:crypto.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
+      # Workflow settings
+      - CHANGEDETECTION_URL=http://changedetection:5000/api/v1
+      - CHANGEDETECTION_WEBHOOK_TOKEN=${CHANGEDETECTION_WEBHOOK_TOKEN:?set CHANGEDETECTION_WEBHOOK_TOKEN in .env}
+      - RPA_WEBHOOK_SECRET=${RPA_WEBHOOK_SECRET:?set RPA_WEBHOOK_SECRET in .env}
+      - N8N_WEBHOOK_HOSTPATH=n8n:5678/webhook/web-change
+      - N8N_WEBHOOK_TLS=false
+      - SLACK_MIN_IMPORTANCE=${SLACK_MIN_IMPORTANCE:-3}
+      - EMAIL_MIN_IMPORTANCE=${EMAIL_MIN_IMPORTANCE:-4}
+      - ALERT_EMAIL_TO=${ALERT_EMAIL_TO:-}
+      - DIGEST_EMAIL_TO=${DIGEST_EMAIL_TO:-}
+      - WATCH_TAG=${WATCH_TAG:-competitors}
+    volumes:
+      - n8n-data:/home/node/.n8n
+      - ../n8n-workflows:/workflows:ro
+    ports:
+      - 127.0.0.1:5678:5678
+
+volumes:
+  changedetection-data:
+  n8n-data:

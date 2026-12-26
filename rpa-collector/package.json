@@ -1,0 +1,16 @@
+{
+  "name": "svlynna-opencli-collector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RPA collector: runs OpenCLI site adapters on a schedule, diffs prices/stock/rankings, posts signed change events to n8n.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "svlynna",
+  "bin": { "opencli-collector": "collector.mjs" },
+  "scripts": {
+    "start": "node collector.mjs",
+    "dry-run": "node collector.mjs --dry-run",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "engines": { "node": ">=20" }
+}

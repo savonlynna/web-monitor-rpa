@@ -1,0 +1,37 @@
+// Browser Steps and the Visual Filter Selector work on a screenshot of the page, so their tab gets more of the
+// window than a form does: the column the form sits in (.section-column, at least 75% up to 1080px for every
+// other tab) is at least 80% of it here, and the form fills that column. (#4931)
+body:has(#browser-steps:target) .section-column,
+body:has(#visualselector:target) .section-column {
+  min-width: 80%;
+}
+
+#selector-wrapper {
+  height: 100%;
+  text-align: center;
+  
+  max-height: 70vh;
+  overflow-y: scroll;
+  position: relative;
+
+  //width: 100%;
+  >img {
+    position: absolute;
+    z-index: 4;
+    max-width: 100%;
+  }
+
+  >canvas {
+    position: relative;
+    z-index: 5;
+    max-width: 100%;
+
+    &:hover {
+      cursor: pointer;
+    }
+  }
+}
+
+#selector-current-xpath {
+  font-size: 80%;
+}

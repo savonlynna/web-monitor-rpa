@@ -1,0 +1,9 @@
+{"source": "changedetection",
+ "watch_uuid": {{ watch_uuid|string|tojson }},
+ "title": {{ watch_title|string|tojson }},
+ "url": {{ watch_url|string|tojson }},
+ "tag": {{ watch_tag|string|tojson }},
+ "removed": {{ diff_removed_clean|string|tojson }},
+ "added": {{ diff_added_clean|string|tojson }},
+ "llm_summary": {{ llm_summary|string|tojson }},
+ "diff_url": {{ diff_url|string|tojson }}}

@@ -1,0 +1,18 @@
+{
+  "webhook": { "url": "http://localhost:5678/webhook/web-change" },
+  "timeout_seconds": 120,
+  "defaults": { "track": ["price", "in_stock", "rank"], "minPricePct": 2, "minRankMove": 3, "listings": true },
+  "jobs": [
+    {
+      "id": "amazon-desk-flexispot",
+      "label": "Amazon: FlexiSpot E7 (competitor)",
+      "command": ["amazon", "product", "B0FJS72893"],
+      "compare": { "listings": false }
+    },
+    {
+      "id": "amazon-search-standing-desk",
+      "label": "Amazon: 'standing desk' top 20",
+      "command": ["amazon", "search", "standing desk", "--limit", "20"]
+    }
+  ]
+}

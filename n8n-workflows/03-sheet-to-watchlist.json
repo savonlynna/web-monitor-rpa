@@ -1,0 +1,311 @@
+{
+  "name": "svlynna · 03 Google Sheet → changedetection watchlist",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000302",
+      "name": "Note 0301",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -340
+      ],
+      "parameters": {
+        "content": "## 03 · Google Sheet → watchlist\n\nEvery hour → read the *Watchlist* tab → each new URL becomes a changedetection.io watch (price pages use the restock/price processor) that already sends its changes to workflow 01 → the watch ID and status are written back to the sheet.\n\n**Env:** `CHANGEDETECTION_URL`, `N8N_WEBHOOK_HOSTPATH` (as changedetection reaches n8n, e.g. `n8n:5678/webhook/web-change`), `CHANGEDETECTION_WEBHOOK_TOKEN`, `WATCH_TAG`.",
+        "width": 560,
+        "height": 240
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000303",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000304",
+      "name": "Read Watchlist tab",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Watchlist"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000305",
+      "name": "New rows → watch settings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Sheet columns: url | title | competitor | type (price or page) | threshold_pct | watch_uuid | status\n// New rows (url set, no watch_uuid) become changedetection watches that already post to\n// workflow 01 with the JSON body template. Bad rows are reported back to the sheet.\nconst BODY = \"{\\\"source\\\": \\\"changedetection\\\",\\n \\\"watch_uuid\\\": {{ watch_uuid|string|tojson }},\\n \\\"title\\\": {{ watch_title|string|tojson }},\\n \\\"url\\\": {{ watch_url|string|tojson }},\\n \\\"tag\\\": {{ watch_tag|string|tojson }},\\n \\\"removed\\\": {{ diff_removed_clean|string|tojson }},\\n \\\"added\\\": {{ diff_added_clean|string|tojson }},\\n \\\"llm_summary\\\": {{ llm_summary|string|tojson }},\\n \\\"diff_url\\\": {{ diff_url|string|tojson }}}\";\nconst hook = String($env.N8N_WEBHOOK_HOSTPATH || '').replace(/^https?:\\/\\//, '');\nif (!hook) throw new Error('Set N8N_WEBHOOK_HOSTPATH, e.g. n8n:5678/webhook/web-change');\nconst scheme = String($env.N8N_WEBHOOK_TLS) === 'true' ? 'jsons' : 'json';\nconst notifyUrl = scheme + '://' + hook + '?+X-Svlynna-Token=' + encodeURIComponent($env.CHANGEDETECTION_WEBHOOK_TOKEN || '');\nconst out = [];\nfor (const { json: row } of $input.all()) {\n  const url = String(row.url || '').trim();\n  if (!url || String(row.watch_uuid || '').trim()) continue;\n  let ok = false;\n  try { ok = ['http:', 'https:'].includes(new URL(url).protocol); } catch {}\n  if (!ok) { out.push({ json: { url, row_number: row.row_number, valid: false, status: 'error: not an http(s) URL' } }); continue; }\n  const price = String(row.type || '').toLowerCase().startsWith('price');\n  const threshold = Number(row.threshold_pct);\n  const watch = {\n    url,\n    title: String(row.title || '').trim() || undefined,\n    tag: [String(row.competitor || '').trim(), $env.WATCH_TAG || 'competitors'].filter(Boolean).join(','),\n    processor: price ? 'restock_diff' : 'text_json_diff',\n    notification_urls: [notifyUrl],\n    notification_title: 'Change: {{ watch_title }}',\n    notification_body: BODY,\n    notification_format: 'text',\n  };\n  if (price) watch.processor_config_restock_diff = {\n    in_stock_processing: 'all_changes',\n    follow_price_changes: true,\n    price_change_threshold_percent: threshold > 0 && threshold <= 100 ? threshold : null,\n  };\n  out.push({ json: { url, row_number: row.row_number, valid: true, watch } });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000307",
+      "name": "Valid URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "00000000-0000-4000-8000-000000000306",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000308",
+      "name": "Create watch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CHANGEDETECTION_URL }}/api/v1/watch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {},
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.watch) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "changedetection.io API key (x-api-key)"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000309",
+      "name": "Mark row: watching",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        -80
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Watchlist"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "row_number": "={{ $('New rows → watch settings').item.json.row_number }}",
+            "watch_uuid": "={{ $json.uuid }}",
+            "status": "=watching since {{ $now.toFormat('yyyy-LL-dd') }}"
+          },
+          "matchingColumns": [
+            "row_number"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000310",
+      "name": "Mark row: error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        880,
+        120
+      ],
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/REPLACE_WITH_YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Watchlist"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "row_number": "={{ $json.row_number }}",
+            "status": "={{ $json.status }}"
+          },
+          "matchingColumns": [
+            "row_number"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "",
+          "name": "Google Sheets"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Read Watchlist tab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Watchlist tab": {
+      "main": [
+        [
+          {
+            "node": "New rows → watch settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New rows → watch settings": {
+      "main": [
+        [
+          {
+            "node": "Valid URL?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid URL?": {
+      "main": [
+        [
+          {
+            "node": "Create watch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark row: error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create watch": {
+      "main": [
+        [
+          {
+            "node": "Mark row: watching",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "svlynna"
+    },
+    {
+      "name": "changedetection"
+    },
+    {
+      "name": "Google Sheets"
+    },
+    {
+      "name": "integration"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "author": "svlynna"
+  }
+}
